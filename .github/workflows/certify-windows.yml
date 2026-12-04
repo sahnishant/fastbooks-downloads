@@ -54,11 +54,51 @@ jobs:
           $headers = @{ Authorization = 'Bearer ' + $env:GH_TOKEN; Accept = 'application/vnd.github+json' }
           $release = Invoke-RestMethod -Uri "$api/$env:DRAFT_RELEASE_ID" -Headers $headers
           $asset = @($release.assets | Where-Object { "$($_.id)" -eq $env:CAPSULE_ASSET_ID })
-          if (!$release.draft -or $asset.Count -ne 1 -or $asset[0].name -ne 'windows-qualification.zip' -or
-              $asset[0].digest -ne ('sha256:' + $env:CAPSULE_SHA256)) { throw 'The fixture is not the approved private draft asset.' }
+          if (!$release.draft -or $asset.Count -ne 1 -or $asset[0].name -notin @('windows-qualification.zip','windows-qualification-parts.json')) {
+            throw 'The fixture is not an approved private draft asset.'
+          }
+          function Receive-VerifiedAsset($remote, [string]$destination) {
+            if ("$($remote.id)" -notmatch '^\d+$' -or $remote.digest -notmatch '^sha256:[0-9a-f]{64}$' -or $remote.size -le 0) {
+              throw 'Invalid draft asset identity.'
+            }
+            curl.exe --fail --silent --show-error --location --max-time 300 -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/octet-stream' --output $destination "$api/assets/$($remote.id)"
+            if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $destination).Length -ne $remote.size -or
+                ('sha256:'+(Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash) -ne $remote.digest) {
+              throw 'The downloaded draft asset failed its digest check.'
+            }
+          }
           $archive = Join-Path $env:RUNNER_TEMP 'fastbooks-qualification.zip'
-          curl.exe --fail --silent --show-error --location --max-time 300 -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/octet-stream' --output $archive "$api/assets/$env:CAPSULE_ASSET_ID"
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:CAPSULE_SHA256) {
+          if ($asset[0].name -eq 'windows-qualification.zip') {
+            Receive-VerifiedAsset $asset[0] $archive
+          } else {
+            if ($asset[0].size -gt 32768) { throw 'Qualification part manifest is oversized.' }
+            $partManifest = Join-Path $env:RUNNER_TEMP 'fastbooks-qualification-parts.json'
+            Receive-VerifiedAsset $asset[0] $partManifest
+            $parts = Get-Content -Raw -LiteralPath $partManifest | ConvertFrom-Json
+            if ($parts.formatVersion -ne 1 -or $parts.archiveSha256 -ne $env:CAPSULE_SHA256 -or
+                $parts.archiveBytes -le 0 -or $parts.archiveBytes -gt 800MB -or
+                $parts.parts.Count -lt 1 -or $parts.parts.Count -gt 100) {
+              throw 'Invalid qualification part manifest.'
+            }
+            $destination = [IO.File]::Create($archive)
+            try {
+              for ($i = 0; $i -lt $parts.parts.Count; $i++) {
+                $part = $parts.parts[$i]
+                $name = 'windows-qualification.part-{0:000}' -f ($i + 1)
+                $match = @($release.assets | Where-Object {
+                  $_.id -eq $part.id -and $_.name -eq $name -and $_.size -eq $part.size -and $_.digest -eq $part.digest
+                })
+                if ($match.Count -ne 1 -or $match[0].size -gt 32MB) { throw 'Unexpected archive part.' }
+                $piece = Join-Path $env:RUNNER_TEMP $name
+                Receive-VerifiedAsset $match[0] $piece
+                $stream = [IO.File]::OpenRead($piece)
+                try { $stream.CopyTo($destination) } finally { $stream.Dispose() }
+                Remove-Item -LiteralPath $piece -Force
+              }
+              if ($destination.Length -ne $parts.archiveBytes) { throw 'Qualification archive length mismatch.' }
+            } finally { $destination.Dispose() }
+          }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:CAPSULE_SHA256) {
             throw 'Qualification capsule checksum mismatch.'
           }
           Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'fastbooks-qualification')
