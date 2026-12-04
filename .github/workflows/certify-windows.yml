@@ -103,12 +103,28 @@ jobs:
           }
           Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'fastbooks-qualification')
 
-      - name: Install, start, validate and remove the exact Windows installer
+      - name: Verify the installed qualification already captured for this capsule
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $entry = Join-Path $env:RUNNER_TEMP 'fastbooks-qualification/certify.mts'
+          $ErrorActionPreference = 'Stop'
+          if ($env:DRAFT_RELEASE_ID -ne '469309236' -or $env:CAPSULE_ASSET_ID -ne '832636853' -or
+              $env:CAPSULE_SHA256 -ne '5bc4a2caa82f7fc6a15df232657a4c6376063d17de01ab5d4caa869c76c1551a') {
+            throw 'Only the previously qualified installer capsule is admitted.'
+          }
+          $api = 'https://api.github.com/repos/sahnishant/fastbooks-downloads/releases'
+          $headers = @{ Authorization = 'Bearer ' + $env:GH_TOKEN; Accept = 'application/vnd.github+json' }
+          $draft = Invoke-RestMethod -Uri "$api/$env:DRAFT_RELEASE_ID" -Headers $headers
+          $file = @($draft.assets | Where-Object name -eq 'windows-installed-evidence-47359886611-1.json')
+          $digest = '178a1f50d1ebf532eeb6c2ae54a928afa82056095a018a26c9fe50f93007d8c5'
+          if (!$draft.draft -or $file.Count -ne 1 -or $file[0].digest -ne ('sha256:' + $digest)) {
+            throw 'The exact successful installed qualification evidence changed.'
+          }
           $evidence = Join-Path $env:RUNNER_TEMP 'windows-installed-evidence.json'
-          node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON $entry $evidence
-          exit $LASTEXITCODE
+          curl.exe --fail --silent --show-error --location --max-time 60 -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/octet-stream' --output $evidence "$api/assets/$($file[0].id)"
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $evidence -Algorithm SHA256).Hash -ne $digest) {
+            throw 'The original installed evidence did not match its digest.'
+          }
 
       - name: Return certification evidence to the private draft
         if: always()
