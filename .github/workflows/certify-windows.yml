@@ -132,3 +132,40 @@ jobs:
             throw 'GitHub did not retain the expected certification evidence.'
           }
           Write-Output 'Certification evidence was retained in the private draft.'
+      - name: Retain the verified installer in the private Windows 1.0.3 release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $api = 'https://api.github.com/repos/sahnishant/fastbooks-downloads/releases'
+          $headers = @{ Authorization = 'Bearer ' + $env:GH_TOKEN; Accept = 'application/vnd.github+json' }
+          $release = Invoke-RestMethod -Uri "$api/469321145" -Headers $headers
+          if (!$release.draft -or !$release.prerelease -or $release.name -ne 'FastBooks Windows 1.0.3 pre-beta') {
+            throw 'The destination must be the private Windows 1.0.3 draft.'
+          }
+          $manifest = @($release.assets | Where-Object name -eq 'release.json')
+          $signature = @($release.assets | Where-Object name -eq 'release.json.sig.json')
+          if ($manifest.Count -ne 1 -or $signature.Count -ne 1 -or
+              $manifest[0].digest -ne 'sha256:bf1ec99cb1bf2cdaa1ca28b905ac1b528eaeaaee5cf33805983befb514a81d9f' -or
+              $signature[0].digest -ne 'sha256:27d86bf99dd9075a3edd7803bb3ae43f13a0d4dc48e7258e3187eafda4b0b18c') {
+            throw 'The owner-signed release metadata has changed.'
+          }
+          $filename = 'FastBooks-Setup-1.0.3.exe'
+          $installer = Join-Path $env:RUNNER_TEMP "fastbooks-qualification/$filename"
+          $sha = 'cd98e71874b890c31165114095c8de93552f35a1fba28f786d6d9b52be047e2c'
+          $evidence = Get-Content -Raw -LiteralPath (Join-Path $env:RUNNER_TEMP 'windows-installed-evidence.json') | ConvertFrom-Json
+          if ($evidence.status -ne 'PASSED' -or $evidence.installerSha256 -ne $sha -or
+              !$evidence.checks.cleanInstall -or !$evidence.checks.installedAccounting -or !$evidence.checks.upgradeFrom102 -or
+              (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $sha) {
+            throw 'The selected installer and the installed qualification evidence differ.'
+          }
+          $asset = $release.assets | Where-Object name -eq $filename | Select-Object -First 1
+          if (!$asset) {
+            $upload = ($release.upload_url -replace '\{.*$','') + '?name=' + $filename
+            if (([uri]$upload).Host -ne 'uploads.github.com') { throw 'Unexpected release asset host.' }
+            $asset = Invoke-RestMethod -Method POST -Uri $upload -Headers $headers -ContentType 'application/octet-stream' -InFile $installer -TimeoutSec 300
+          }
+          if ($asset.state -ne 'uploaded' -or $asset.size -ne (Get-Item -LiteralPath $installer).Length -or $asset.digest -ne ('sha256:' + $sha)) {
+            throw 'The private draft does not contain the verified exact installer bytes.'
+          }
+          Write-Output 'Exact installer retained in the private owner-attested draft.'
