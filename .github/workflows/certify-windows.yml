@@ -1,0 +1,94 @@
+name: Clean Windows installer certification
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft_release_id:
+        description: Draft qualification release ID
+        required: true
+        type: string
+      capsule_asset_id:
+        description: Draft qualification capsule asset ID
+        required: true
+        type: string
+      capsule_sha256:
+        description: Expected capsule SHA-256
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-qualification
+  cancel-in-progress: false
+
+jobs:
+  certify:
+    if: github.repository == 'sahnishant/fastbooks-downloads'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DRAFT_RELEASE_ID: ${{ inputs.draft_release_id }}
+      CAPSULE_ASSET_ID: ${{ inputs.capsule_asset_id }}
+      CAPSULE_SHA256: ${{ inputs.capsule_sha256 }}
+    steps:
+      - name: Use the pinned FastBooks Node.js runtime
+        uses: actions/setup-node@49933ea5288ca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26.13.0'
+          check-latest: false
+
+      - name: Fetch and verify the private draft input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if ($env:DRAFT_RELEASE_ID -notmatch '^\d+$' -or $env:CAPSULE_ASSET_ID -notmatch '^\d+$' -or
+              $env:CAPSULE_SHA256 -notmatch '^[0-9a-f]{64}$') { throw 'Invalid qualification identifiers.' }
+          $api = 'https://api.github.com/repos/sahnishant/fastbooks-downloads/releases'
+          $headers = @{ Authorization = 'Bearer ' + $env:GH_TOKEN; Accept = 'application/vnd.github+json' }
+          $release = Invoke-RestMethod -Uri "$api/$env:DRAFT_RELEASE_ID" -Headers $headers
+          $asset = @($release.assets | Where-Object { "$($_.id)" -eq $env:CAPSULE_ASSET_ID })
+          if (!$release.draft -or $asset.Count -ne 1 -or $asset[0].name -ne 'windows-qualification.zip' -or
+              $asset[0].digest -ne ('sha256:' + $env:CAPSULE_SHA256)) { throw 'The fixture is not the approved private draft asset.' }
+          $archive = Join-Path $env:RUNNER_TEMP 'fastbooks-qualification.zip'
+          curl.exe --fail --silent --show-error --location --max-time 300 -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/octet-stream' --output $archive "$api/assets/$env:CAPSULE_ASSET_ID"
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:CAPSULE_SHA256) {
+            throw 'Qualification capsule checksum mismatch.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'fastbooks-qualification')
+
+      - name: Install, start, validate and remove the exact Windows installer
+        run: |
+          $entry = Join-Path $env:RUNNER_TEMP 'fastbooks-qualification/certify.mts'
+          $evidence = Join-Path $env:RUNNER_TEMP 'windows-installed-evidence.json'
+          node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON $entry $evidence
+          exit $LASTEXITCODE
+
+      - name: Return certification evidence to the private draft
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $evidence = Join-Path $env:RUNNER_TEMP 'windows-installed-evidence.json'
+          if (!(Test-Path -LiteralPath $evidence)) { exit 0 }
+          if ($env:DRAFT_RELEASE_ID -notmatch '^\d+$') { throw 'Invalid qualification release ID.' }
+          $api = 'https://api.github.com/repos/sahnishant/fastbooks-downloads/releases'
+          $headers = @{ Authorization = 'Bearer ' + $env:GH_TOKEN; Accept = 'application/vnd.github+json' }
+          $release = Invoke-RestMethod -Uri "$api/$env:DRAFT_RELEASE_ID" -Headers $headers
+          if (!$release.draft) { throw 'Qualification evidence may only be saved to a private draft.' }
+          $name = "windows-installed-evidence-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.json"
+          $upload = ($release.upload_url -replace '\{.*$', '') + '?name=' + $name
+          if (([uri]$upload).Host -ne 'uploads.github.com') { throw 'Unexpected evidence upload host.' }
+          $uploaded = Invoke-RestMethod -Method POST -Uri $upload -Headers $headers -ContentType 'application/json' -InFile $evidence
+          if ($uploaded.state -ne 'uploaded' -or $uploaded.digest -ne ('sha256:' + (Get-FileHash -LiteralPath $evidence -Algorithm SHA256).Hash.ToLowerInvariant())) {
+            throw 'GitHub did not retain the expected certification evidence.'
+          }
+          Write-Output 'Certification evidence was retained in the private draft.'
