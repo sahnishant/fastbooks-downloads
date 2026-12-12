@@ -1,0 +1,9 @@
+{
+  "version": "1.0.5",
+  "platforms": {
+    "windows-x86_64": {
+      "url": "https://github.com/sahnishant/fastbooks-downloads/releases/download/windows-v1.0.5/FastBooks_1.0.5_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVReXY0eUNZTkVBV1djdWM4OHRVSzI5RHJUSEZ3Y1JDYWc4NUFVMUlXcWdtOFFZMDE5OUFRVW92Q29VNm5hUXdXU2tmNWxvZllUYk9SQTRqdFFjaE55S0R2Sk5XQi9HQXcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDUwODg4CWZpbGU6RmFzdEJvb2tzXzEuMC41X3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjAuNQpmWVZCRnUyMEQ4MGpwVDJJcFpPSXdpSlZZNlVLUStZT1FhWWJjNkpETFI1Z3pSbzN5dDJ6RGhzWXhwZGVBZ3FvaFk5L0ZHcjVXOEF4ZWJoeERNUEVDQT09Cg=="
+    }
+  }
+}
